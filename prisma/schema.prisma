@@ -1,0 +1,197 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             Int       @id @default(autoincrement())
+  phone          String    @unique
+  name           String?
+  surname        String?
+  profilePhotoUrl String?
+  role           String    @default("user") // user, admin, moderator
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Relations
+  posts          Post[]
+  comments       Comment[]
+  postLikes      PostLike[]
+  commentLikes   CommentLike[]
+  notifications  Notification[]
+  verificationCodes VerificationCode[]
+  refreshTokens  RefreshToken[]
+
+  @@index([phone])
+  @@index([role])
+  @@map("users")
+}
+
+model VerificationCode {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  phone     String
+  code      String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([phone, used, expiresAt])
+  @@index([userId])
+  @@map("verification_codes")
+}
+
+model RefreshToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model Post {
+  id          Int       @id @default(autoincrement())
+  authorId    Int
+  title       String
+  content     String
+  category    String    // duyuru, etkinlik, kesinti, acil, haber, proje, cevre
+  isPinned    Boolean   @default(false)
+  isImportant Boolean   @default(false)
+  viewCount   Int       @default(0)
+  publishedAt DateTime  @default(now())
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  author      User      @relation(fields: [authorId], references: [id])
+  media       PostMedia[]
+  comments    Comment[]
+  likes       PostLike[]
+
+  @@index([authorId])
+  @@index([category])
+  @@index([isPinned, publishedAt])
+  @@index([publishedAt])
+  @@index([createdAt])
+  @@map("posts")
+}
+
+model PostMedia {
+  id           Int      @id @default(autoincrement())
+  postId       Int
+  type         String   // image, video
+  url          String
+  thumbnailUrl String?
+  width        Int?
+  height       Int?
+  duration     Int?
+  createdAt    DateTime @default(now())
+
+  post         Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId])
+  @@map("post_media")
+}
+
+model PostLike {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  postId    Int
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([userId])
+  @@index([postId])
+  @@index([createdAt])
+  @@map("post_likes")
+}
+
+model Comment {
+  id        Int      @id @default(autoincrement())
+  postId    Int
+  userId    Int
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  likes     CommentLike[]
+
+  @@index([postId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("comments")
+}
+
+model CommentLike {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  commentId Int
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, commentId])
+  @@index([userId])
+  @@index([commentId])
+  @@index([createdAt])
+  @@map("comment_likes")
+}
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  type      String   // new_post, comment, like, announcement, system
+  title     String
+  body      String
+  data      String?  // JSON string
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// Touristic Places
+model TouristicPlace {
+  id               Int      @id @default(autoincrement())
+  name             String
+  shortDescription String   @default("")
+  description      String
+  category         String   // tarihi, dogal, kultural, dini
+  imageUrl         String   @default("")
+  gallery          String   @default("[]") // JSON array
+  location         String   @default("{}") // JSON object
+  visitingHours    String?
+  entranceFee      String?
+  tips             String   @default("[]") // JSON array
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([category])
+  @@index([createdAt])
+  @@map("touristic_places")
+}
