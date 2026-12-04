@@ -150,15 +150,17 @@ export const appCache = new SimpleCache(
 );
 
 /**
- * Cache cleanup interval (runs every 5 minutes)
+ * Periodic removal of expired entries. Started by the server, stopped on shutdown.
  */
-if (process.env.NODE_ENV !== 'test') {
-    setInterval(() => {
+export function startCacheCleanup(intervalMs: number = 5 * 60 * 1000): () => void {
+    const timer = setInterval(() => {
         const removed = appCache.cleanup();
         if (removed > 0) {
             console.log(`[Cache] Cleaned up ${removed} expired entries`);
         }
-    }, 5 * 60 * 1000);
+    }, intervalMs);
+    timer.unref();
+    return () => clearInterval(timer);
 }
 
 /**

@@ -1,77 +1,56 @@
-# Oltu Belediyesi Backend API
+# Oltu Belediyesi mobile backend
 
-Backend API for the Oltu Belediyesi Mobile App.
+Node 20 + Express + Prisma (PostgreSQL 16). Read-only public API for the Oltu
+Belediyesi iOS app (posts/news, places, duty pharmacy, contact, push device
+registration) and a small password-protected admin API used by debug builds.
 
-## Tech Stack
+- **API reference:** [API.md](API.md)
+- **Deployment, network, migrations, backups:** [DEPLOY.md](DEPLOY.md)
+- Old planning notes and abandoned topologies: `docs/archive/` (not current)
 
-- **Runtime**: Node.js 20+
-- **Framework**: Express.js
-- **Database**: PostgreSQL
-- **ORM**: Prisma
-- **Auth**: JWT
+## Layout
 
-## Quick Start
-
-### Development (Local)
-
-```bash
-# Install dependencies
-npm install
-
-# Start PostgreSQL (via Docker)
-docker compose up db -d
-
-# Generate Prisma client
-npm run db:generate
-
-# Push schema to database
-npm run db:push
-
-# Seed sample data
-npm run db:seed
-
-# Start dev server
-npm run dev
+```
+src/app.ts            Express app factory (routes, limits, trust proxy)
+src/index.ts          server start, background jobs, graceful shutdown
+src/routes/           public + admin routes
+src/services/         posts, places, duty pharmacy scraper, contact config, push, view counter
+src/validators/       zod schemas
+src/lib/              prisma, cache, Turkish search folding, Istanbul time, asset URLs, config
+src/seed/             development sample data (opt-in, dev only, empty DB only)
+prisma/schema.prisma  data model;  prisma/migrations/ applied with `prisma migrate deploy`
+scripts/              entrypoint, migrate.sh, deploy, backup, test runner, hash-password
+config/               contact.example.json (real contact.json is not versioned)
+test/                 node:test + supertest suite
 ```
 
-Server runs at: http://localhost:3001
-
-### Production (Docker)
+## Local development
 
 ```bash
-# Start all services
-docker compose up -d
-
-# Run migrations
-docker compose exec api npx prisma migrate deploy
-
-# Seed data (optional)
-docker compose exec api npm run db:seed
+npm ci
+docker run -d --name oltu-dev-pg -e POSTGRES_USER=oltu -e POSTGRES_PASSWORD=oltu_local_only \
+  -e POSTGRES_DB=oltu_belediyesi -p 127.0.0.1:5432:5432 postgres:16-alpine
+cp .env.example .env            # then edit
+npm run db:deploy               # apply migrations
+npm run db:seed                 # optional: labelled [Örnek] sample data, empty DB only
+npm run dev                     # http://localhost:3001/v1/posts
 ```
 
-## API Endpoints
+## Commands
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | /v1/auth/send-code | Send SMS code |
-| POST | /v1/auth/verify-code | Verify & login |
-| POST | /v1/auth/refresh | Refresh token |
-| GET | /v1/auth/verify | Verify token |
-| GET | /v1/posts | List posts |
-| GET | /v1/posts/:id | Get post |
-| POST | /v1/posts/:id/like | Like post |
-| DELETE | /v1/posts/:id/like | Unlike post |
-| GET | /v1/posts/:id/comments | List comments |
-| POST | /v1/posts/:id/comments | Add comment |
-| PATCH | /v1/comments/:id | Edit comment |
-| DELETE | /v1/comments/:id | Delete comment |
-| GET | /v1/notifications | Get notifications |
-| POST | /v1/notifications/read-all | Mark all read |
-| GET | /v1/profile | Get profile |
-| PATCH | /v1/profile | Update profile |
+| Command | |
+|---|---|
+| `npm run dev` | watch mode (tsx) |
+| `npm run build` / `npm start` | clean `dist/`, compile, run |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm test` | starts a throwaway Postgres container on a random port, applies migrations, runs `test/*.test.ts`, removes the container (needs Docker) |
+| `npm run db:migrate -- --name x` | create a migration (dev DB) |
+| `npm run db:deploy` | apply migrations |
+| `npm run db:seed` | sample data (refuses in production / on a non-empty DB) |
+| `npm run hash-password` | bcrypt hash for `ADMIN_PASSWORD_HASH` (reads stdin) |
 
-## SMS Verification
+## Never commit
 
-Set `SMS_PROVIDER=mock` for development (codes print to console).
-
-For production, integrate Twilio or NetGSM.
+`.env*` (except examples), `secrets/` (APNs `.p8`), `*.local.txt`, `config/contact.json`,
+`uploads/`, `backups/`, `dist/`, `prisma/dev.db` (a stale SQLite file from the early
+prototype, untracked but kept on disk).

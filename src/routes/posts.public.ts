@@ -5,7 +5,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../lib/prisma.js';
 import { appCache, withCache } from '../lib/cache.js';
 import { validate } from '../middleware/validate.js';
-import { getPostsSchema, getPaginationSchema, postIdSchema } from '../validators/post.validator.js';
+import { getPostsSchema, postIdSchema, postCommentsSchema } from '../validators/post.validator.js';
 import { parsePagination } from '../lib/pagination.js';
 import {
     FEED_CACHE_TTL,
@@ -14,8 +14,8 @@ import {
     fetchPostById,
     getCategoryName,
     mapPostDetail,
-    incrementViewCount,
 } from '../services/posts.service.js';
+import { recordView } from '../services/view-counter.service.js';
 
 export const postsRouter = Router();
 
@@ -23,15 +23,20 @@ postsRouter.get('/', validate(getPostsSchema), async (req: Request, res: Respons
     try {
         const { page, limit } = parsePagination(req.query as Record<string, unknown>);
         const category = req.query.category as string | undefined;
-        const search = req.query.search as string | undefined;
+        const search = (req.query.search as string | undefined)?.trim() || undefined;
 
-        const cacheKey = `posts:list:${page}:${limit}:${category || 'all'}:${search || ''}`;
+        // Search results are not cached: arbitrary strings would churn the LRU.
+        if (search) {
+            return res.json(await fetchPostsList({ page, limit, category, search }));
+        }
+
+        const cacheKey = `posts:list:${page}:${limit}:${category || 'all'}`;
         const cached = appCache.get<unknown>(cacheKey);
         if (cached) {
             return res.json(cached);
         }
 
-        const response = await fetchPostsList({ page, limit, category, search });
+        const response = await fetchPostsList({ page, limit, category });
         appCache.set(cacheKey, response, FEED_CACHE_TTL);
         res.json(response);
     } catch (error) {
@@ -39,7 +44,7 @@ postsRouter.get('/', validate(getPostsSchema), async (req: Request, res: Respons
     }
 });
 
-postsRouter.get('/categories', async (req: Request, res: Response, next: NextFunction) => {
+postsRouter.get('/categories', async (_req: Request, res: Response, next: NextFunction) => {
     try {
         const categories = await withCache(
             'posts:categories',
@@ -66,46 +71,34 @@ postsRouter.get('/categories', async (req: Request, res: Response, next: NextFun
 
 postsRouter.get('/:id', validate(postIdSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const postId = parseInt(req.params.id);
-
-        incrementViewCount(postId);
-
+        const postId = parseInt(req.params.id, 10);
         const cacheKey = `posts:detail:${postId}`;
-        const cached = appCache.get<unknown>(cacheKey);
-        if (cached) {
-            return res.json(cached);
+
+        let response = appCache.get<ReturnType<typeof mapPostDetail>>(cacheKey);
+        if (!response) {
+            const post = await fetchPostById(postId);
+            if (!post) {
+                return res.status(404).json({
+                    error: true,
+                    message: 'Gönderi bulunamadı',
+                    code: 'POST_NOT_FOUND',
+                });
+            }
+            response = mapPostDetail(post);
+            appCache.set(cacheKey, response, POST_CACHE_TTL);
         }
 
-        const post = await fetchPostById(postId);
-
-        if (!post) {
-            return res.status(404).json({
-                error: true,
-                message: 'Gönderi bulunamadı',
-                code: 'POST_NOT_FOUND',
-            });
-        }
-
-        const response = mapPostDetail(post);
-        appCache.set(cacheKey, response, POST_CACHE_TTL);
+        recordView(postId, req.ip, req.get('user-agent'));
         res.json(response);
     } catch (error) {
         next(error);
     }
 });
 
-postsRouter.get('/:id/comments', validate(getPaginationSchema), async (req: Request, res: Response, next: NextFunction) => {
+postsRouter.get('/:id/comments', validate(postCommentsSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const postId = parseInt(req.params.id);
+        const postId = parseInt(req.params.id, 10);
         const { page, limit } = parsePagination(req.query as Record<string, unknown>);
-
-        if (isNaN(postId)) {
-            return res.status(400).json({
-                error: true,
-                message: 'Geçersiz gönderi ID',
-                code: 'INVALID_POST_ID',
-            });
-        }
 
         const [comments, total] = await Promise.all([
             prisma.comment.findMany({
@@ -115,7 +108,7 @@ postsRouter.get('/:id/comments', validate(getPaginationSchema), async (req: Requ
                         select: { name: true, surname: true },
                     },
                 },
-                orderBy: { createdAt: 'desc' },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
                 skip: (page - 1) * limit,
                 take: limit,
             }),

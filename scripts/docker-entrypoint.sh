@@ -1,13 +1,10 @@
 #!/bin/sh
-set -e
+# Container start: apply migrations, then run the API.
+# Sample data is never loaded here (see `npm run db:seed`, development only).
+set -eu
 
-echo "Applying database schema..."
-npx prisma db push --skip-generate --accept-data-loss
-
-if [ "${SEED_ON_START}" = "true" ]; then
-  echo "Seeding database..."
-  node dist/seed.js || echo "Seed skipped or failed (database may already be seeded)"
-fi
+echo "Applying database migrations..."
+./scripts/migrate.sh
 
 echo "Starting API server..."
 exec node dist/index.js

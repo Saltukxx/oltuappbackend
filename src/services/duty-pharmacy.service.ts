@@ -1,19 +1,30 @@
 /**
  * Nöbetçi Eczane Servisi
  *
- * Erzurum Eczacı Odası sayfasını (tüm ilçeler tek sayfada) çekip
- * Oltu ilçesindeki nöbetçi eczane(leri) ayıklar ve cache'ler.
+ * Erzurum Eczacı Odası sayfasını (tüm ilçeler tek sayfada) çekip Oltu ilçesindeki
+ * nöbetçi eczane(leri) ayıklar. Kaynak resmi bir API sunmadığı için HTML scrape
+ * edilir; sayfa yapısı değişirse parser güncellenmelidir.
  *
- * Kaynak resmi bir API sunmadığı için HTML scrape edilir; sayfa yapısı
- * değişirse parser güncellenmelidir.
+ * Yanıt, "kaynak çalışmıyor" ile "nöbetçi yok" durumlarını ayırır:
+ *   status "ok"          → en az bir Oltu eczanesi bulundu
+ *   status "none"        → sayfa okundu ve ayrıştırıldı ama Oltu için kayıt yok
+ *   status "unavailable" → kaynak okunamadı / sayfa yapısı tanınmadı ve elde
+ *                          kullanılabilir son başarılı sonuç yok
+ * Yenileme başarısız olduğunda son başarılı sonuç (en fazla STALE_MAX_AGE) isStale=true
+ * ile servis edilir. `date` Europe/Istanbul takvim günüdür.
  */
-import { appCache } from '../lib/cache.js';
+import { istanbulDate } from '../lib/time.js';
 
-const SOURCE_URL = 'https://www.erzurumeo.org.tr/nobetci-eczaneler/25';
+export const SOURCE_NAME = 'Erzurum Eczacı Odası';
+const DEFAULT_SOURCE_URL = 'https://www.erzurumeo.org.tr/nobetci-eczaneler/25';
 const TARGET_DISTRICT = 'OLTU';
-const CACHE_KEY = 'duty-pharmacy:oltu';
-const CACHE_TTL_SECONDS = 60 * 60; // 1 saat
+const FRESH_TTL_MS = 30 * 60 * 1000; // a good result is reused for 30 min
+const NONE_TTL_MS = 10 * 60 * 1000; // "none on duty" is re-checked sooner
+const FAILURE_COOLDOWN_MS = 60 * 1000; // after a failure, do not hammer the source
+const STALE_MAX_AGE_MS = 12 * 60 * 60 * 1000; // never serve older than this
 const FETCH_TIMEOUT_MS = 8000;
+
+export type DutyPharmacyStatus = 'ok' | 'none' | 'unavailable';
 
 export interface DutyPharmacy {
     name: string;
@@ -26,27 +37,56 @@ export interface DutyPharmacy {
 
 export interface DutyPharmacyResult {
     district: string;
-    date: string; // YYYY-MM-DD (sunucu yerel)
+    /** YYYY-MM-DD in Europe/Istanbul of the moment the data was fetched. */
+    date: string;
     pharmacies: DutyPharmacy[];
+    status: DutyPharmacyStatus;
+    /** When the data was fetched from the source (ISO-8601 UTC), null if never. */
+    fetchedAt: string | null;
+    /** True when a refresh failed and an older successful result is served. */
+    isStale: boolean;
+    sourceName: string;
+    sourceUrl: string;
+}
+
+function sourceUrl(): string {
+    return process.env.DUTY_PHARMACY_SOURCE_URL || DEFAULT_SOURCE_URL;
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+    amp: '&',
+    nbsp: ' ',
+    quot: '"',
+    apos: "'",
+    lt: '<',
+    gt: '>',
+    Ccedil: 'Ç', ccedil: 'ç',
+    Ouml: 'Ö', ouml: 'ö',
+    Uuml: 'Ü', uuml: 'ü',
+};
+
+function decodeEntities(text: string): string {
+    return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity: string) => {
+        if (entity[0] === '#') {
+            const code = entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
+            return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+        }
+        return NAMED_ENTITIES[entity] ?? whole;
+    });
 }
 
 function stripTags(html: string): string {
-    return html
-        .replace(/<[^>]*>/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&nbsp;/g, ' ')
+    return decodeEntities(html.replace(/<[^>]*>/g, ' '))
         .replace(/\s+/g, ' ')
         .trim();
 }
 
 /**
  * HTML'den tüm nöbetçi eczane kartlarını ayrıştırır.
- * Kart yapısı:
  *   <h4 class="tred"><strong>AD ECZANESİ</strong> - İLÇE</h4>
- *   <p> <i fa-home>...</i> ADRES <br> <i fa-phone>...</i> <a href="tel:...">...</a>
- *       <i fa-map-marker>...</i> <a href="...maps?q=lat,lng">...</a> </p>
+ *   <p> <i fa-home></i> ADRES <br> <a href="tel:...">  <a href="...maps?q=lat,lng"> </p> <hr
  */
-function parsePharmacies(html: string): DutyPharmacy[] {
+export function parsePharmacies(html: string): DutyPharmacy[] {
     const cardRegex =
         /<h4[^>]*class="tred"[^>]*>\s*<strong>([\s\S]*?)<\/strong>\s*-\s*([\s\S]*?)<\/h4>([\s\S]*?)<hr/gi;
     const results: DutyPharmacy[] = [];
@@ -75,60 +115,116 @@ function parsePharmacies(html: string): DutyPharmacy[] {
     return results;
 }
 
-async function scrapeDutyPharmacies(): Promise<DutyPharmacyResult> {
+interface FetchOutcome {
+    ok: boolean;
+    pharmacies: DutyPharmacy[];
+    fetchedAt: Date;
+}
+
+async function scrape(now: () => Date): Promise<FetchOutcome> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-    const date = new Date().toISOString().slice(0, 10);
-
     try {
-        const response = await fetch(SOURCE_URL, {
+        const response = await fetch(sourceUrl(), {
             signal: controller.signal,
             headers: {
-                'User-Agent':
-                    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari/605.1.15',
+                'User-Agent': 'OltuBelediyesiMobilAPI/1.0 (+nobetci-eczane)',
                 Accept: 'text/html',
             },
         });
-
         if (!response.ok) {
             throw new Error(`Kaynak ${response.status} döndü`);
         }
-
-        const html = await response.text();
-        const all = parsePharmacies(html);
-        const pharmacies = all.filter(
-            (p) => p.district.toLocaleUpperCase('tr-TR') === TARGET_DISTRICT
-        );
-
-        return { district: 'Oltu', date, pharmacies };
+        const all = parsePharmacies(await response.text());
+        if (all.length === 0) {
+            // No cards at all (any district) → the page layout changed or the page is an error page.
+            throw new Error('Sayfada hiç eczane kartı bulunamadı (sayfa yapısı değişmiş olabilir)');
+        }
+        const pharmacies = all.filter((p) => p.district.toLocaleUpperCase('tr-TR') === TARGET_DISTRICT);
+        if (pharmacies.length === 0) {
+            console.warn(`[DutyPharmacy] ${all.length} kart ayrıştırıldı ama Oltu için kayıt yok`);
+        }
+        return { ok: true, pharmacies, fetchedAt: now() };
     } catch (error) {
-        console.error('[DutyPharmacy] Scrape başarısız:', error);
-        // Boş sonuç → uygulamada kart gizlenir.
-        return { district: 'Oltu', date, pharmacies: [] };
+        console.error('[DutyPharmacy] Scrape başarısız:', error instanceof Error ? error.message : error);
+        return { ok: false, pharmacies: [], fetchedAt: now() };
     } finally {
         clearTimeout(timeout);
     }
 }
 
-/**
- * Sayfayı yeniden scrape edip cache'i tazeler.
- * Sadece başarılı (dolu) sonucu cache'ler; boş sonuçta bir sonraki istek
- * yeniden dener (geçici scrape hatasında 1 saat gizli kalmasın).
- * Arka plan ısıtma job'u tarafından da kullanılır.
- */
-export async function refreshDutyPharmacies(): Promise<DutyPharmacyResult> {
-    const result = await scrapeDutyPharmacies();
-    if (result.pharmacies.length > 0) {
-        appCache.set(CACHE_KEY, result, CACHE_TTL_SECONDS);
+// ---- State ----
+let lastGood: FetchOutcome | null = null;
+let lastAttemptAt = 0;
+let lastAttemptFailed = false;
+let inFlight: Promise<void> | null = null;
+let clock: () => Date = () => new Date();
+
+/** Tests: replace the clock. */
+export function setDutyPharmacyClock(fn: () => Date): void {
+    clock = fn;
+}
+
+export function resetDutyPharmacyState(): void {
+    lastGood = null;
+    lastAttemptAt = 0;
+    lastAttemptFailed = false;
+    inFlight = null;
+    clock = () => new Date();
+}
+
+function buildResult(): DutyPharmacyResult {
+    const now = clock();
+    const base = { district: 'Oltu', sourceName: SOURCE_NAME, sourceUrl: sourceUrl() };
+    const usable = lastGood && now.getTime() - lastGood.fetchedAt.getTime() <= STALE_MAX_AGE_MS ? lastGood : null;
+    if (!usable) {
+        return {
+            ...base,
+            date: istanbulDate(now),
+            pharmacies: [],
+            status: 'unavailable',
+            fetchedAt: lastGood ? lastGood.fetchedAt.toISOString() : null,
+            isStale: false,
+        };
     }
-    return result;
+    return {
+        ...base,
+        date: istanbulDate(usable.fetchedAt),
+        pharmacies: usable.pharmacies,
+        status: usable.pharmacies.length > 0 ? 'ok' : 'none',
+        fetchedAt: usable.fetchedAt.toISOString(),
+        isStale: lastAttemptFailed,
+    };
+}
+
+function needsRefresh(now: number): boolean {
+    if (lastAttemptFailed && now - lastAttemptAt < FAILURE_COOLDOWN_MS) return false;
+    if (!lastGood) return true;
+    // A new Istanbul day always triggers a refresh.
+    if (istanbulDate(lastGood.fetchedAt) !== istanbulDate(new Date(now))) return true;
+    const ttl = lastGood.pharmacies.length > 0 ? FRESH_TTL_MS : NONE_TTL_MS;
+    return now - lastGood.fetchedAt.getTime() >= ttl;
+}
+
+/** Scrapes now (de-duplicated: concurrent callers share one request). */
+export async function refreshDutyPharmacies(): Promise<DutyPharmacyResult> {
+    if (!inFlight) {
+        inFlight = (async () => {
+            const outcome = await scrape(clock);
+            lastAttemptAt = outcome.fetchedAt.getTime();
+            lastAttemptFailed = !outcome.ok;
+            if (outcome.ok) lastGood = outcome;
+        })().finally(() => {
+            inFlight = null;
+        });
+    }
+    await inFlight;
+    return buildResult();
 }
 
 export async function getDutyPharmacies(): Promise<DutyPharmacyResult> {
-    const cached = appCache.get<DutyPharmacyResult>(CACHE_KEY);
-    if (cached) {
-        return cached;
+    if (needsRefresh(clock().getTime())) {
+        return refreshDutyPharmacies();
     }
-    return refreshDutyPharmacies();
+    return buildResult();
 }

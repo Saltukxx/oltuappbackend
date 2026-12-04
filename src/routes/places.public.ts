@@ -1,64 +1,23 @@
 /**
- * Public Touristic Places Routes
- *
- * NO AUTHENTICATION REQUIRED
- * Read-only access to touristic places for citizens
+ * Public Touristic Places Routes (no authentication)
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../lib/prisma.js';
 import { appCache } from '../lib/cache.js';
 import { createError } from '../middleware/errorHandler.js';
+import { validate } from '../middleware/validate.js';
+import { listPlacesSchema, placeIdSchema } from '../validators/place.validator.js';
+import { formatPlace } from '../services/places.service.js';
 
 export const placesPublicRouter = Router();
 
 const PLACES_LIST_CACHE_TTL = 300; // 5 minutes
 const PLACE_DETAIL_CACHE_TTL = 600; // 10 minutes
 
-function parseJsonField<T>(value: string, fallback: T): T {
-    try {
-        return JSON.parse(value) as T;
-    } catch {
-        return fallback;
-    }
-}
-
-function formatPlace(place: {
-    id: number;
-    name: string;
-    shortDescription: string;
-    description: string;
-    category: string;
-    imageUrl: string;
-    gallery: string;
-    location: string;
-    visitingHours: string | null;
-    entranceFee: string | null;
-    tips: string;
-    createdAt: Date;
-    updatedAt: Date;
-}) {
-    return {
-        id: place.id,
-        name: place.name,
-        shortDescription: place.shortDescription,
-        description: place.description,
-        category: place.category,
-        imageUrl: place.imageUrl,
-        gallery: parseJsonField<string[]>(place.gallery, []),
-        location: parseJsonField<Record<string, unknown>>(place.location, {}),
-        visitingHours: place.visitingHours,
-        entranceFee: place.entranceFee,
-        tips: parseJsonField<string[]>(place.tips, []),
-        createdAt: place.createdAt,
-        updatedAt: place.updatedAt,
-    };
-}
-
 /**
- * GET /places
- * Get all touristic places (public)
+ * GET /places?category=
  */
-placesPublicRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
+placesPublicRouter.get('/', validate(listPlacesSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const category = req.query.category as string | undefined;
         const cacheKey = `places:list:${category || 'all'}`;
@@ -68,14 +27,9 @@ placesPublicRouter.get('/', async (req: Request, res: Response, next: NextFuncti
             return res.json(cached);
         }
 
-        const where: { category?: string } = {};
-        if (category && category !== 'all') {
-            where.category = category;
-        }
-
         const places = await prisma.touristicPlace.findMany({
-            where,
-            orderBy: { createdAt: 'desc' },
+            where: category && category !== 'all' ? { category } : {},
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         });
 
         const formatted = places.map(formatPlace);
@@ -89,15 +43,10 @@ placesPublicRouter.get('/', async (req: Request, res: Response, next: NextFuncti
 
 /**
  * GET /places/:id
- * Get a single touristic place (public)
  */
-placesPublicRouter.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+placesPublicRouter.get('/:id', validate(placeIdSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const id = parseInt(req.params.id);
-
-        if (isNaN(id)) {
-            throw createError('Geçersiz ID', 400, 'INVALID_ID');
-        }
+        const id = parseInt(req.params.id, 10);
 
         const cacheKey = `places:detail:${id}`;
         const cached = appCache.get<ReturnType<typeof formatPlace>>(cacheKey);
@@ -105,10 +54,7 @@ placesPublicRouter.get('/:id', async (req: Request, res: Response, next: NextFun
             return res.json(cached);
         }
 
-        const place = await prisma.touristicPlace.findUnique({
-            where: { id },
-        });
-
+        const place = await prisma.touristicPlace.findUnique({ where: { id } });
         if (!place) {
             throw createError('Mekan bulunamadı', 404, 'NOT_FOUND');
         }

@@ -6,13 +6,17 @@
     "main": "dist/index.js",
     "scripts": {
         "dev": "tsx watch src/index.ts",
+        "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
         "build": "tsc",
         "start": "node dist/index.js",
+        "typecheck": "tsc --noEmit",
         "db:generate": "prisma generate",
-        "db:push": "prisma db push",
         "db:migrate": "prisma migrate dev",
-        "db:seed": "tsx src/seed.ts",
-        "db:seed:prod": "node dist/seed.js"
+        "db:deploy": "prisma migrate deploy",
+        "db:seed": "tsx src/seed.ts --yes",
+        "hash-password": "node scripts/hash-password.mjs",
+        "test": "node scripts/test-with-db.mjs",
+        "test:only": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
     },
     "dependencies": {
         "@parse/node-apn": "^6.2.0",
@@ -23,9 +27,11 @@
         "dotenv": "^16.4.5",
         "express": "^4.21.0",
         "express-rate-limit": "^7.4.1",
+        "file-type": "^19.6.0",
         "helmet": "^8.0.0",
         "jsonwebtoken": "^9.0.2",
         "multer": "^2.2.0",
+        "prisma": "^5.22.0",
         "zod": "^3.23.8"
     },
     "devDependencies": {
@@ -36,8 +42,12 @@
         "@types/jsonwebtoken": "^9.0.7",
         "@types/multer": "^2.1.0",
         "@types/node": "^22.9.0",
-        "prisma": "^5.22.0",
+        "@types/supertest": "^7.2.1",
+        "supertest": "^7.3.2",
         "tsx": "^4.19.2",
         "typescript": "^5.6.3"
+    },
+    "engines": {
+        "node": ">=20.11"
     }
 }

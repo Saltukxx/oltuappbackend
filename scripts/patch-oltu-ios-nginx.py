@@ -15,6 +15,7 @@ upstream oltu_ios {
 location = """
     location /oltu-ios-api/ {
         limit_req zone=mobile_api_limit burst=200 nodelay;
+        client_max_body_size 12m;
         proxy_pass http://oltu_ios/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -38,6 +39,11 @@ if "upstream oltu_ios" not in text:
     close = text.find("}\n", idx)
     insert_at = text.find("\n", close + 2)
     text = text[:insert_at] + "\n" + upstream + text[insert_at:]
+    changed = True
+
+if "location /oltu-ios-api/" in text and "client_max_body_size 12m;" not in text.split("location /oltu-ios-api/", 1)[1].split("}", 1)[0]:
+    head, rest = text.split("location /oltu-ios-api/", 1)
+    text = head + "location /oltu-ios-api/" + rest.replace("{", "{\n        client_max_body_size 12m;", 1)
     changed = True
 
 if "location /oltu-ios-api/" not in text:

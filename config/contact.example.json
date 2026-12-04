@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy to config/contact.json and fill ONLY with numbers/addresses confirmed by the municipality. Remove keys you do not have. Placeholders like 0XXX fail validation on purpose, so a copied example serves nothing.",
+  "name": "Oltu Belediyesi",
+  "switchboard": "0XXX XXX XX XX",
+  "email": "REPLACE_ME",
+  "website": "https://REPLACE_ME",
+  "address": "REPLACE_ME",
+  "workingHours": {
+    "timezone": "Europe/Istanbul",
+    "weekdays": { "open": "08:00", "close": "17:00" },
+    "saturday": null,
+    "sunday": null
+  },
+  "departments": [
+    { "name": "REPLACE_ME", "phone": "0XXX XXX XX XX" }
+  ],
+  "emergency": [
+    { "name": "Acil Çağrı Merkezi", "phone": "112" }
+  ]
+}

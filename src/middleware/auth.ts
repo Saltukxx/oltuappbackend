@@ -32,7 +32,7 @@ export async function authenticate(
 
         const token = authHeader.split(' ')[1];
 
-        const decoded = jwt.verify(token, getJwtSecret()) as {
+        const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] }) as {
             userId: number;
             iat?: number;
             exp?: number;
@@ -88,8 +88,4 @@ export async function authenticate(
         }
         next(error);
     }
-}
-
-export function invalidateUserCache(userId: number): void {
-    appCache.delete(`user:${userId}`);
 }

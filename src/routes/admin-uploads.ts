@@ -1,22 +1,27 @@
 /**
  * Admin Media Upload Routes
- * Accepts image uploads from the admin panel and returns a public URL
- * that can be attached to posts as media.
+ *
+ * Accepts one image, checks its real type from the file's magic bytes (the
+ * client-supplied Content-Type is not trusted), stores it under uploads/posts/
+ * and returns its URL for use in post media.
  */
 import { Router, Response, NextFunction } from 'express';
 import multer from 'multer';
-import fs from 'fs';
+import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import { fileTypeFromBuffer } from 'file-type';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
 import { requireModerator } from '../middleware/admin.js';
 import { createError } from '../middleware/errorHandler.js';
+import { publicAssetUrl } from '../lib/assets.js';
 
-const UPLOAD_DIR = process.env.UPLOAD_DIR || './uploads';
 const POSTS_SUBDIR = 'posts';
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+/** Keep in sync with `client_max_body_size` in nginx/oltu-ios-nginx-snippet.conf (12m). */
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
-const ALLOWED_MIME_EXT: Record<string, string> = {
+/** Detected MIME → stored extension. */
+const ALLOWED_TYPES: Record<string, string> = {
     'image/jpeg': '.jpg',
     'image/png': '.png',
     'image/webp': '.webp',
@@ -24,74 +29,62 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
     'image/heif': '.heif',
 };
 
-const uploadsRoot = path.join(process.cwd(), UPLOAD_DIR, POSTS_SUBDIR);
-fs.mkdirSync(uploadsRoot, { recursive: true });
-
-const storage = multer.diskStorage({
-    destination: (_req, _file, cb) => {
-        cb(null, uploadsRoot);
-    },
-    filename: (_req, file, cb) => {
-        const ext = ALLOWED_MIME_EXT[file.mimetype] || '.jpg';
-        const name = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
-        cb(null, name);
-    },
-});
+function uploadsRoot(): string {
+    return path.resolve(process.cwd(), process.env.UPLOAD_DIR || './uploads', POSTS_SUBDIR);
+}
 
 const upload = multer({
-    storage,
-    limits: { fileSize: MAX_FILE_SIZE, files: 1 },
-    fileFilter: (_req, file, cb) => {
-        if (ALLOWED_MIME_EXT[file.mimetype]) {
-            cb(null, true);
-        } else {
-            cb(new Error('UNSUPPORTED_MEDIA_TYPE'));
-        }
-    },
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 5 },
 });
-
-function buildPublicUrl(filename: string): string {
-    const base = (process.env.PUBLIC_ASSET_BASE_URL || '').replace(/\/$/, '');
-    const relative = `uploads/${POSTS_SUBDIR}/${filename}`;
-    return base ? `${base}/${relative}` : `/${relative}`;
-}
 
 export const adminUploadsRouter = Router();
 
-adminUploadsRouter.use(authenticate);
+adminUploadsRouter.use(authenticate, requireModerator);
 
 /**
  * POST /admin/uploads
  * multipart/form-data with a single `file` field (image).
- * Returns { url, type } for use in post media.
+ * Returns { success, type, url, path }: `url` is absolute when PUBLIC_ASSET_BASE_URL is set.
  */
-adminUploadsRouter.post(
-    '/',
-    requireModerator,
-    (req: AuthRequest, res: Response, next: NextFunction) => {
-        upload.single('file')(req, res, (err: unknown) => {
+adminUploadsRouter.post('/', requireModerator, (req: AuthRequest, res: Response, next: NextFunction) => {
+    upload.single('file')(req, res, async (err: unknown) => {
+        try {
             if (err) {
-                if (err instanceof multer.MulterError) {
-                    if (err.code === 'LIMIT_FILE_SIZE') {
-                        return next(createError('Dosya çok büyük (en fazla 10 MB)', 400, 'FILE_TOO_LARGE'));
-                    }
-                    return next(createError('Dosya yüklenemedi', 400, 'UPLOAD_ERROR'));
+                if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+                    throw createError('Dosya çok büyük (en fazla 10 MB)', 413, 'FILE_TOO_LARGE');
                 }
-                if (err instanceof Error && err.message === 'UNSUPPORTED_MEDIA_TYPE') {
-                    return next(createError('Desteklenmeyen dosya türü (yalnızca görsel)', 400, 'UNSUPPORTED_MEDIA_TYPE'));
-                }
-                return next(createError('Dosya yüklenemedi', 400, 'UPLOAD_ERROR'));
+                throw createError('Dosya yüklenemedi', 400, 'UPLOAD_ERROR');
             }
-
             if (!req.file) {
-                return next(createError('Dosya bulunamadı', 400, 'NO_FILE'));
+                throw createError('Dosya bulunamadı', 400, 'NO_FILE');
             }
 
+            const detected = await fileTypeFromBuffer(req.file.buffer);
+            const ext = detected ? ALLOWED_TYPES[detected.mime] : undefined;
+            if (!detected || !ext) {
+                throw createError(
+                    'Desteklenmeyen dosya türü (yalnızca JPEG, PNG, WebP, HEIC)',
+                    415,
+                    'UNSUPPORTED_MEDIA_TYPE'
+                );
+            }
+
+            const dir = uploadsRoot();
+            await fs.mkdir(dir, { recursive: true });
+            const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+            await fs.writeFile(path.join(dir, filename), req.file.buffer, { flag: 'wx' });
+
+            const relative = `/uploads/${POSTS_SUBDIR}/${filename}`;
             res.status(201).json({
                 success: true,
                 type: 'image',
-                url: buildPublicUrl(req.file.filename),
+                mimeType: detected.mime,
+                url: publicAssetUrl(relative),
+                path: relative,
             });
-        });
-    }
-);
+        } catch (error) {
+            next(error);
+        }
+    });
+});

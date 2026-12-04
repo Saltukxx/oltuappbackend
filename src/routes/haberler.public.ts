@@ -12,29 +12,27 @@ import {
     fetchPostsList,
     fetchPostById,
     mapPostDetail,
-    incrementViewCount,
 } from '../services/posts.service.js';
+import { recordView } from '../services/view-counter.service.js';
 
 export const haberlerRouter = Router();
 
 haberlerRouter.get('/', validate(getHaberlerSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const { page, limit } = parsePagination(req.query as Record<string, unknown>);
-        const search = req.query.search as string | undefined;
+        const search = (req.query.search as string | undefined)?.trim() || undefined;
 
-        const cacheKey = `haberler:list:${page}:${limit}:${search || ''}`;
+        if (search) {
+            return res.json(await fetchPostsList({ page, limit, category: 'haber', search }));
+        }
+
+        const cacheKey = `haberler:list:${page}:${limit}`;
         const cached = appCache.get<unknown>(cacheKey);
         if (cached) {
             return res.json(cached);
         }
 
-        const response = await fetchPostsList({
-            page,
-            limit,
-            category: 'haber',
-            search,
-        });
-
+        const response = await fetchPostsList({ page, limit, category: 'haber' });
         appCache.set(cacheKey, response, FEED_CACHE_TTL);
         res.json(response);
     } catch (error) {
@@ -44,28 +42,24 @@ haberlerRouter.get('/', validate(getHaberlerSchema), async (req: Request, res: R
 
 haberlerRouter.get('/:id', validate(postIdSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const postId = parseInt(req.params.id);
-
-        incrementViewCount(postId);
-
+        const postId = parseInt(req.params.id, 10);
         const cacheKey = `haberler:detail:${postId}`;
-        const cached = appCache.get<unknown>(cacheKey);
-        if (cached) {
-            return res.json(cached);
+
+        let response = appCache.get<ReturnType<typeof mapPostDetail>>(cacheKey);
+        if (!response) {
+            const post = await fetchPostById(postId);
+            if (!post || post.category !== 'haber') {
+                return res.status(404).json({
+                    error: true,
+                    message: 'Haber bulunamadı',
+                    code: 'NEWS_NOT_FOUND',
+                });
+            }
+            response = mapPostDetail(post);
+            appCache.set(cacheKey, response, POST_CACHE_TTL);
         }
 
-        const post = await fetchPostById(postId);
-
-        if (!post || post.category !== 'haber') {
-            return res.status(404).json({
-                error: true,
-                message: 'Haber bulunamadı',
-                code: 'NEWS_NOT_FOUND',
-            });
-        }
-
-        const response = mapPostDetail(post);
-        appCache.set(cacheKey, response, POST_CACHE_TTL);
+        recordView(postId, req.ip, req.get('user-agent'));
         res.json(response);
     } catch (error) {
         next(error);

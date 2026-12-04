@@ -1,82 +1,62 @@
 /**
  * Admin Authentication Routes
- * Secure password-based admin login with bcrypt
+ * Password-based admin login (bcrypt). The hash helper endpoint was removed:
+ * use `npm run hash-password` locally instead.
  */
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Request, Response, NextFunction, type RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import prisma from '../lib/prisma.js';
 import { createError } from '../middleware/errorHandler.js';
 import { getJwtSecret } from '../lib/config.js';
-import { authLimiter } from '../middleware/rateLimiter.js';
 
-export const adminAuthRouter = Router();
+let cachedPasswordHash: { source: string; hash: string } | null = null;
 
-// Environment-based admin credentials (set in .env)
-const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || '';
-const ADMIN_PASSWORD_PLAIN = process.env.ADMIN_PASSWORD || '';
-
-// Cache hashed password for performance
-let cachedPasswordHash: string | null = null;
-
-/**
- * Get or create password hash
- * Supports both pre-hashed passwords (production) and plain text (development)
- */
+/** ADMIN_PASSWORD_HASH (bcrypt) wins; otherwise ADMIN_PASSWORD is hashed once in memory. */
 async function getPasswordHash(): Promise<string> {
-    if (cachedPasswordHash) return cachedPasswordHash;
+    const presetHash = process.env.ADMIN_PASSWORD_HASH || '';
+    const plain = process.env.ADMIN_PASSWORD || '';
+    const source = presetHash.startsWith('$2') ? `hash:${presetHash}` : `plain:${plain}`;
+    if (cachedPasswordHash && cachedPasswordHash.source === source) return cachedPasswordHash.hash;
 
-    // If ADMIN_PASSWORD_HASH is set, use it directly
-    if (ADMIN_PASSWORD_HASH && ADMIN_PASSWORD_HASH.startsWith('$2')) {
-        cachedPasswordHash = ADMIN_PASSWORD_HASH;
-        return cachedPasswordHash;
+    if (presetHash.startsWith('$2')) {
+        cachedPasswordHash = { source, hash: presetHash };
+    } else if (plain) {
+        cachedPasswordHash = { source, hash: await bcrypt.hash(plain, 12) };
+    } else {
+        throw new Error('No admin password configured. Set ADMIN_PASSWORD_HASH or ADMIN_PASSWORD');
     }
-
-    // Otherwise, hash the plain password (development mode)
-    if (ADMIN_PASSWORD_PLAIN) {
-        console.log('[Auth] Hashing admin password for development mode');
-        cachedPasswordHash = await bcrypt.hash(ADMIN_PASSWORD_PLAIN, 12);
-        return cachedPasswordHash;
-    }
-
-    throw new Error('No admin password configured. Set ADMIN_PASSWORD_HASH or ADMIN_PASSWORD');
+    return cachedPasswordHash.hash;
 }
 
-/**
- * POST /admin-auth/login
- * Admin login with bcrypt password verification
- */
-adminAuthRouter.post(
-    '/login',
-    authLimiter,
-    async (req: Request, res: Response, next: NextFunction) => {
-        try {
-            const { password } = req.body;
+export function createAdminAuthRouter(loginLimiters: RequestHandler[]): Router {
+    const router = Router();
 
-            if (!password || typeof password !== 'string') {
+    /**
+     * POST /admin-auth/login
+     */
+    router.post('/login', ...loginLimiters, async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { password } = req.body ?? {};
+
+            if (!password || typeof password !== 'string' || password.length > 200) {
                 throw createError('Şifre gerekli', 400, 'PASSWORD_REQUIRED');
             }
 
-            // Rate limit check (simple in-memory, should use Redis in production)
-            // Already handled by express-rate-limit in index.ts
-
-            // Get password hash and verify
             const passwordHash = await getPasswordHash();
             const isValid = await bcrypt.compare(password, passwordHash);
 
             if (!isValid) {
-                // Add small delay to prevent timing attacks
-                await new Promise(resolve => setTimeout(resolve, 100));
+                await new Promise((resolve) => setTimeout(resolve, 100));
                 throw createError('Geçersiz şifre', 401, 'INVALID_PASSWORD');
             }
 
-            // Find or create admin user
             let adminUser = await prisma.user.findFirst({
                 where: { role: 'admin' },
+                orderBy: { id: 'asc' },
             });
 
             if (!adminUser) {
-                // Create default admin user if none exists
                 adminUser = await prisma.user.create({
                     data: {
                         phone: '0000000000',
@@ -88,18 +68,10 @@ adminAuthRouter.post(
                 });
             }
 
-            // Generate JWT token with secure settings
             const token = jwt.sign(
-                {
-                    userId: adminUser.id,
-                    role: adminUser.role,
-                    iat: Math.floor(Date.now() / 1000)
-                },
+                { userId: adminUser.id, role: adminUser.role },
                 getJwtSecret(),
-                {
-                    expiresIn: '24h',
-                    algorithm: 'HS256'
-                }
+                { expiresIn: '24h', algorithm: 'HS256' }
             );
 
             res.json({
@@ -114,16 +86,12 @@ adminAuthRouter.post(
         } catch (error) {
             next(error);
         }
-    }
-);
+    });
 
-/**
- * GET /admin-auth/verify
- * Verify admin token
- */
-adminAuthRouter.get(
-    '/verify',
-    async (req: Request, res: Response, next: NextFunction) => {
+    /**
+     * GET /admin-auth/verify
+     */
+    router.get('/verify', async (req: Request, res: Response, next: NextFunction) => {
         try {
             const authHeader = req.headers.authorization;
 
@@ -132,12 +100,11 @@ adminAuthRouter.get(
             }
 
             const token = authHeader.split(' ')[1];
-
             if (!token || token.length < 10) {
                 throw createError('Geçersiz token formatı', 401, 'INVALID_TOKEN_FORMAT');
             }
 
-            const decoded = jwt.verify(token, getJwtSecret()) as { userId: number; role?: string };
+            const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] }) as { userId: number };
 
             const user = await prisma.user.findUnique({
                 where: { id: decoded.userId },
@@ -154,52 +121,18 @@ adminAuthRouter.get(
 
             res.json({
                 valid: true,
-                user: {
-                    id: user.id,
-                    name: user.name,
-                    role: user.role,
-                },
+                user: { id: user.id, name: user.name, role: user.role },
             });
         } catch (error) {
             if (error instanceof jwt.TokenExpiredError) {
-                return res.status(401).json({ valid: false, message: 'Token süresi dolmuş' });
+                return res.status(401).json({ valid: false, message: 'Token süresi dolmuş', code: 'TOKEN_EXPIRED' });
             }
             if (error instanceof jwt.JsonWebTokenError) {
-                return res.status(401).json({ valid: false, message: 'Geçersiz token' });
+                return res.status(401).json({ valid: false, message: 'Geçersiz token', code: 'INVALID_TOKEN' });
             }
             next(error);
         }
-    }
-);
+    });
 
-/**
- * Utility: Generate password hash (for setup)
- * Call with: curl -X POST http://localhost:3001/admin-auth/hash-password -H "Content-Type: application/json" -d '{"password":"your-password"}'
- */
-adminAuthRouter.post(
-    '/hash-password',
-    async (req: Request, res: Response, next: NextFunction) => {
-        try {
-            // Only allow in development mode
-            if (process.env.NODE_ENV === 'production') {
-                throw createError('Bu endpoint sadece geliştirme ortamında kullanılabilir', 403, 'PRODUCTION_BLOCKED');
-            }
-
-            const { password } = req.body;
-
-            if (!password || typeof password !== 'string' || password.length < 8) {
-                throw createError('Şifre en az 8 karakter olmalıdır', 400, 'PASSWORD_TOO_SHORT');
-            }
-
-            const hash = await bcrypt.hash(password, 12);
-
-            res.json({
-                message: 'Bu hash\'i .env dosyasına ADMIN_PASSWORD_HASH olarak ekleyin',
-                hash,
-                example: `ADMIN_PASSWORD_HASH="${hash}"`,
-            });
-        } catch (error) {
-            next(error);
-        }
-    }
-);
+    return router;
+}

@@ -4,9 +4,6 @@
  */
 import { PrismaClient } from '@prisma/client';
 
-const DATABASE_CONNECTION_LIMIT = parseInt(process.env.DATABASE_CONNECTION_LIMIT || '10');
-const DATABASE_POOL_TIMEOUT = parseInt(process.env.DATABASE_POOL_TIMEOUT || '20');
-
 const prismaClientSingleton = () => {
     const client = new PrismaClient({
         log: process.env.NODE_ENV === 'development'
@@ -55,14 +52,6 @@ export async function checkDatabaseHealth(): Promise<boolean> {
         console.error('Database health check failed:', error);
         return false;
     }
-}
-
-export function getDatabaseMetrics() {
-    return {
-        connectionLimit: DATABASE_CONNECTION_LIMIT,
-        poolTimeout: DATABASE_POOL_TIMEOUT,
-        timestamp: new Date().toISOString(),
-    };
 }
 
 export default prisma;

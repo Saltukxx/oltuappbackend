@@ -1,27 +1,21 @@
 /**
  * Shared post query and mapping logic for public routes.
  */
+import type { Post, PostMedia, Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 import { appCache } from '../lib/cache.js';
+import { foldTurkish } from '../lib/turkish.js';
+import { publicAssetUrl, postShareUrl } from '../lib/assets.js';
 
 export const FEED_CACHE_TTL = 60;
 export const POST_CACHE_TTL = 300;
+export const EXCERPT_LENGTH = 200;
 
 export interface ListPostsParams {
     page: number;
     limit: number;
     category?: string;
     search?: string;
-}
-
-export interface PostsListResult {
-    data: ReturnType<typeof mapPostSummary>[];
-    pagination: {
-        page: number;
-        limit: number;
-        total: number;
-        totalPages: number;
-    };
 }
 
 export function getCategoryName(category: string): string {
@@ -46,104 +40,117 @@ export function invalidatePostCaches(postId?: number): void {
     }
 }
 
-function buildWhere(params: Pick<ListPostsParams, 'category' | 'search'>) {
-    const where: Record<string, unknown> = {};
+function buildWhere(params: Pick<ListPostsParams, 'category' | 'search'>): Prisma.PostWhereInput {
+    const where: Prisma.PostWhereInput = {};
     if (params.category && params.category !== 'all') {
         where.category = params.category;
     }
-    if (params.search) {
-        where.OR = [
-            { title: { contains: params.search, mode: 'insensitive' } },
-            { content: { contains: params.search, mode: 'insensitive' } },
-        ];
+    const term = params.search ? foldTurkish(params.search) : '';
+    if (term) {
+        // Every word must appear (AND), each matched against the folded text.
+        where.AND = term.split(' ').map((word) => ({ searchText: { contains: word } }));
     }
     return where;
 }
 
-export function mapPostSummary(post: {
-    id: number;
-    title: string;
-    content: string;
-    category: string;
-    isPinned: boolean;
-    isImportant: boolean;
-    viewCount: number;
-    publishedAt: Date;
-    media: Array<{ id: number; type: string; url: string; thumbnailUrl: string | null }>;
+/** Plain-text preview for list rows: whitespace collapsed, cut on a word boundary. */
+export function makeExcerpt(content: string, maxLength: number = EXCERPT_LENGTH): string {
+    const flat = content.replace(/\s+/g, ' ').trim();
+    if (flat.length <= maxLength) return flat;
+    const cut = flat.slice(0, maxLength - 1);
+    const lastSpace = cut.lastIndexOf(' ');
+    return `${(lastSpace > maxLength * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
+type PostWithRelations = Post & {
+    media: PostMedia[];
     author: { name: string | null; surname: string | null } | null;
     _count: { comments: number };
-}) {
+};
+
+const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
+
+export function mapMedia(m: PostMedia) {
     return {
-        id: post.id,
-        title: post.title,
-        content: post.content,
-        category: post.category,
-        isPinned: post.isPinned,
-        isImportant: post.isImportant,
-        viewCount: post.viewCount,
-        commentCount: post._count.comments,
-        media: post.media.map((m) => ({
-            id: m.id,
-            type: m.type,
-            url: m.url,
-            thumbnailUrl: m.thumbnailUrl,
-        })),
-        author: post.author
-            ? `${post.author.name || ''} ${post.author.surname || ''}`.trim()
-            : 'Oltu Belediyesi',
-        publishedAt: post.publishedAt.toISOString(),
+        id: m.id,
+        type: m.type,
+        url: publicAssetUrl(m.url),
+        thumbnailUrl: publicAssetUrl(m.thumbnailUrl),
+        width: m.width,
+        height: m.height,
+        duration: m.duration,
+        caption: m.caption,
+        altText: m.altText,
     };
 }
 
-export function mapPostDetail(post: {
-    id: number;
-    title: string;
-    content: string;
-    category: string;
-    isPinned: boolean;
-    isImportant: boolean;
-    viewCount: number;
-    publishedAt: Date;
-    createdAt: Date;
-    media: Array<{
-        id: number;
-        type: string;
-        url: string;
-        thumbnailUrl: string | null;
-        width: number | null;
-        height: number | null;
-    }>;
-    author: { name: string | null; surname: string | null } | null;
-    _count: { comments: number };
-}) {
+/** Fields added for the iOS redesign. All nullable; older app builds ignore them. */
+function mapContractExtras(post: Post) {
+    return {
+        categoryName: getCategoryName(post.category),
+        updatedAt: post.updatedAt.toISOString(),
+        shareUrl: postShareUrl(post.id),
+        eventStartsAt: iso(post.eventStartsAt),
+        eventEndsAt: iso(post.eventEndsAt),
+        allDay: post.allDay,
+        locationName: post.locationName,
+        locationAddress: post.locationAddress,
+        latitude: post.latitude,
+        longitude: post.longitude,
+        validFrom: iso(post.validFrom),
+        validUntil: iso(post.validUntil),
+        affectedAreas: post.affectedAreas ?? [],
+        sourceName: post.sourceName,
+        sourceUrl: post.sourceUrl,
+    };
+}
+
+function authorName(post: PostWithRelations): string {
+    return post.author
+        ? `${post.author.name || ''} ${post.author.surname || ''}`.trim() || 'Oltu Belediyesi'
+        : 'Oltu Belediyesi';
+}
+
+export function mapPostSummary(post: PostWithRelations) {
     return {
         id: post.id,
         title: post.title,
+        // Full content is kept for app builds that render it in lists; new builds use `excerpt`.
         content: post.content,
+        excerpt: makeExcerpt(post.content),
         category: post.category,
-        categoryName: getCategoryName(post.category),
         isPinned: post.isPinned,
         isImportant: post.isImportant,
         viewCount: post.viewCount,
         commentCount: post._count.comments,
-        media: post.media.map((m) => ({
-            id: m.id,
-            type: m.type,
-            url: m.url,
-            thumbnailUrl: m.thumbnailUrl,
-            width: m.width,
-            height: m.height,
-        })),
-        author: post.author
-            ? `${post.author.name || ''} ${post.author.surname || ''}`.trim()
-            : 'Oltu Belediyesi',
+        media: post.media.map(mapMedia),
+        author: authorName(post),
+        publishedAt: post.publishedAt.toISOString(),
+        ...mapContractExtras(post),
+    };
+}
+
+export function mapPostDetail(post: PostWithRelations) {
+    return {
+        id: post.id,
+        title: post.title,
+        content: post.content,
+        excerpt: makeExcerpt(post.content),
+        category: post.category,
+        isPinned: post.isPinned,
+        isImportant: post.isImportant,
+        viewCount: post.viewCount,
+        commentCount: post._count.comments,
+        media: post.media.map(mapMedia),
+        author: authorName(post),
         publishedAt: post.publishedAt.toISOString(),
         createdAt: post.createdAt.toISOString(),
+        ...mapContractExtras(post),
     };
 }
 
-const postInclude = {
-    media: true,
+export const postInclude = {
+    media: { orderBy: { id: 'asc' } },
     author: {
         select: { name: true, surname: true },
     },
@@ -152,14 +159,21 @@ const postInclude = {
     },
 } as const;
 
-export async function fetchPostsList(params: ListPostsParams): Promise<PostsListResult> {
+/** Stable order: pinned first, newest first, id as the unique tiebreaker. */
+export const postOrderBy: Prisma.PostOrderByWithRelationInput[] = [
+    { isPinned: 'desc' },
+    { publishedAt: 'desc' },
+    { id: 'desc' },
+];
+
+export async function fetchPostsList(params: ListPostsParams) {
     const where = buildWhere(params);
 
     const [posts, total] = await Promise.all([
         prisma.post.findMany({
             where,
             include: postInclude,
-            orderBy: [{ isPinned: 'desc' }, { publishedAt: 'desc' }],
+            orderBy: postOrderBy,
             skip: (params.page - 1) * params.limit,
             take: params.limit,
         }),
@@ -182,13 +196,4 @@ export async function fetchPostById(postId: number) {
         where: { id: postId },
         include: postInclude,
     });
-}
-
-export function incrementViewCount(postId: number): void {
-    prisma.post
-        .update({
-            where: { id: postId },
-            data: { viewCount: { increment: 1 } },
-        })
-        .catch((err) => console.warn('[Posts] View count update failed:', err.message));
 }
