@@ -45,7 +45,6 @@ export function generateVerificationCode(): string {
  */
 export function validateJwtSecrets(): void {
     const jwtSecret = process.env.JWT_SECRET;
-    const jwtRefreshSecret = process.env.JWT_REFRESH_SECRET;
 
     if (!jwtSecret || jwtSecret.length < 32) {
         throw new Error(
@@ -53,17 +52,17 @@ export function validateJwtSecrets(): void {
         );
     }
 
-    if (!jwtRefreshSecret || jwtRefreshSecret.length < 32) {
+    const jwtRefreshSecret = process.env.JWT_REFRESH_SECRET;
+    if (jwtRefreshSecret && jwtRefreshSecret.length < 32) {
         throw new Error(
-            'JWT_REFRESH_SECRET must be set and at least 32 characters long for security'
+            'JWT_REFRESH_SECRET must be at least 32 characters long when set'
         );
     }
 
-    if (jwtSecret === jwtRefreshSecret) {
+    if (jwtRefreshSecret && jwtSecret === jwtRefreshSecret) {
         throw new Error('JWT_SECRET and JWT_REFRESH_SECRET must be different');
     }
 
-    // Warn in production if using default/weak secrets
     if (
         process.env.NODE_ENV === 'production' &&
         (jwtSecret.includes('dev') || jwtSecret.includes('test'))

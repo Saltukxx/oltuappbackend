@@ -7,13 +7,14 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import prisma from '../lib/prisma.js';
 import { createError } from '../middleware/errorHandler.js';
+import { getJwtSecret } from '../lib/config.js';
+import { authLimiter } from '../middleware/rateLimiter.js';
 
 export const adminAuthRouter = Router();
 
 // Environment-based admin credentials (set in .env)
 const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || '';
-const ADMIN_PASSWORD_PLAIN = process.env.ADMIN_PASSWORD || ''; // Fallback for dev
-const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production-use-64-chars-minimum';
+const ADMIN_PASSWORD_PLAIN = process.env.ADMIN_PASSWORD || '';
 
 // Cache hashed password for performance
 let cachedPasswordHash: string | null = null;
@@ -47,6 +48,7 @@ async function getPasswordHash(): Promise<string> {
  */
 adminAuthRouter.post(
     '/login',
+    authLimiter,
     async (req: Request, res: Response, next: NextFunction) => {
         try {
             const { password } = req.body;
@@ -93,7 +95,7 @@ adminAuthRouter.post(
                     role: adminUser.role,
                     iat: Math.floor(Date.now() / 1000)
                 },
-                JWT_SECRET,
+                getJwtSecret(),
                 {
                     expiresIn: '24h',
                     algorithm: 'HS256'
@@ -135,7 +137,7 @@ adminAuthRouter.get(
                 throw createError('Geçersiz token formatı', 401, 'INVALID_TOKEN_FORMAT');
             }
 
-            const decoded = jwt.verify(token, JWT_SECRET) as { userId: number; role?: string };
+            const decoded = jwt.verify(token, getJwtSecret()) as { userId: number; role?: string };
 
             const user = await prisma.user.findUnique({
                 where: { id: decoded.userId },
@@ -159,11 +161,11 @@ adminAuthRouter.get(
                 },
             });
         } catch (error) {
-            if (error instanceof jwt.JsonWebTokenError) {
-                return res.status(401).json({ valid: false, message: 'Geçersiz token' });
-            }
             if (error instanceof jwt.TokenExpiredError) {
                 return res.status(401).json({ valid: false, message: 'Token süresi dolmuş' });
+            }
+            if (error instanceof jwt.JsonWebTokenError) {
+                return res.status(401).json({ valid: false, message: 'Geçersiz token' });
             }
             next(error);
         }

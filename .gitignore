@@ -1,7 +1,16 @@
 node_modules
 dist
 .env
+.env.local
+*.db
+dev.db
 npm-debug.log
 yarn-error.log
 coverage
 .DS_Store
+ADMIN.local.txt
+*.local.txt
+APNS_SETUP.local.txt
+secrets/
+!secrets/.gitignore
+!secrets/README.md

@@ -7,7 +7,7 @@ import { createError } from './errorHandler.js';
 import prisma from '../lib/prisma.js';
 
 /**
- * Middleware to ensure user is an admin
+ * Admin-only — destructive or sensitive operations
  */
 export async function requireAdmin(
     req: AuthRequest,
@@ -28,9 +28,9 @@ export async function requireAdmin(
             throw createError('Kullanıcı bulunamadı veya aktif değil', 401, 'USER_INACTIVE');
         }
 
-        if (user.role !== 'admin' && user.role !== 'moderator') {
+        if (user.role !== 'admin') {
             throw createError(
-                'Bu işlem için yetkiniz yok',
+                'Bu işlem için yönetici yetkisi gerekli',
                 403,
                 'INSUFFICIENT_PERMISSIONS'
             );
@@ -43,7 +43,7 @@ export async function requireAdmin(
 }
 
 /**
- * Middleware to ensure user is a moderator or admin
+ * Moderator or admin — content create/update
  */
 export async function requireModerator(
     req: AuthRequest,
@@ -64,10 +64,7 @@ export async function requireModerator(
             throw createError('Kullanıcı bulunamadı veya aktif değil', 401, 'USER_INACTIVE');
         }
 
-        if (
-            user.role !== 'admin' &&
-            user.role !== 'moderator'
-        ) {
+        if (user.role !== 'admin' && user.role !== 'moderator') {
             throw createError(
                 'Bu işlem için moderatör yetkisi gerekli',
                 403,

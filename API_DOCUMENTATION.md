@@ -197,6 +197,23 @@ Get detailed information about a specific post.
 
 **Response:** Same as single post object above
 
+### Haberler (News)
+
+Dedicated endpoints for news posts (`category: haber`). Response shape matches `/v1/posts`.
+
+**List news:** `GET /v1/haberler`
+
+**Query Parameters:**
+- `page` (optional): Page number (default: 1)
+- `limit` (optional): Items per page (default: 20, max: 50)
+- `search` (optional): Search in title and content
+
+**Example:** `GET /v1/haberler?limit=3`
+
+**Get single news item:** `GET /v1/haberler/:id`
+
+Returns 404 if the post does not exist or is not category `haber`.
+
 ### Like Post
 
 Like a post.

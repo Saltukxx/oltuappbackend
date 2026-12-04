@@ -1,0 +1,70 @@
+# Safe deployment on shared VPS (128.140.12.74)
+#
+# DO NOT bind ports 80, 443, or 8002 — those belong to oltu-platform / yakutiye.
+# This stack listens ONLY on host port 3001 (127.0.0.1 + public for nginx gateway).
+# Existing nginx already proxies: https://gbsoftt.com/oltu-api/* → host:3001
+#
+# Usage on server:
+#   mkdir -p /opt/oltu-mobile-api && cd /opt/oltu-mobile-api
+#   # copy oltuappbackend files here
+#   cp .env.server.example .env && nano .env
+#   docker compose -f docker-compose.server.yml up -d --build
+#   curl http://127.0.0.1:3001/health
+#   curl -k https://gbsoftt.com/oltu-api/v1/haberler?limit=1
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: oltu-mobile-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-oltu_mobile}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-oltu_mobile}
+    volumes:
+      - oltu_mobile_pg:/var/lib/postgresql/data
+      - ./backups:/backups
+    networks:
+      - oltu-mobile-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-oltu_mobile}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: oltu-mobile-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-oltu_mobile}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-oltu_mobile}?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
+      JWT_EXPIRES_IN: 1h
+      JWT_REFRESH_EXPIRES_IN: 7d
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-mock}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      SEED_ON_START: ${SEED_ON_START:-false}
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ./uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - oltu-mobile-net
+
+networks:
+  oltu-mobile-net:
+    name: oltu-mobile-net
+    driver: bridge
+
+volumes:
+  oltu_mobile_pg:
+    name: oltu_mobile_pg

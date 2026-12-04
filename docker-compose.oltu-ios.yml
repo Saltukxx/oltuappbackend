@@ -1,0 +1,71 @@
+# Isolated Oltu iOS mobile backend — zero overlap with oltu-platform / oltu-new / yakutiye
+#
+# Host port 3010 only (localhost). Public HTTPS via oltu-platform nginx:
+#   https://gbsoftt.com/oltu-ios-api/v1/...
+#
+# Server path: /opt/oltu-ios
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: oltu-ios-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-oltu_ios}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-oltu_ios}
+    volumes:
+      - oltu_ios_pg:/var/lib/postgresql/data
+      - ./backups:/backups
+    networks:
+      - oltu-ios-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-oltu_ios}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: oltu-ios-api:latest
+    container_name: oltu-ios-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-oltu_ios}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-oltu_ios}?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET}
+      JWT_EXPIRES_IN: 1h
+      JWT_REFRESH_EXPIRES_IN: 7d
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-mock}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+      SEED_ON_START: ${SEED_ON_START:-false}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-KRQ4U9G63K}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-tr.gov.oltubelediyesi.mobile}
+      APNS_KEY_PATH: ${APNS_KEY_PATH:-/app/secrets/AuthKey.p8}
+      APNS_PRODUCTION: ${APNS_PRODUCTION:-true}
+      PUBLIC_ASSET_BASE_URL: ${PUBLIC_ASSET_BASE_URL:-https://gbsoftt.com/oltu-ios-api}
+    ports:
+      - "3010:3001"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./secrets:/app/secrets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - oltu-ios-net
+
+networks:
+  oltu-ios-net:
+    name: oltu-ios-net
+    driver: bridge
+
+volumes:
+  oltu_ios_pg:
+    name: oltu_ios_pg

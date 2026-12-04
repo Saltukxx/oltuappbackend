@@ -46,6 +46,9 @@ class SimpleCache {
         }
 
         this.hits++;
+        // Move to end for LRU — recently accessed entries survive eviction
+        this.cache.delete(key);
+        this.cache.set(key, entry);
         return entry.value as T;
     }
 
@@ -56,8 +59,9 @@ class SimpleCache {
      * @param ttlSeconds Time to live in seconds
      */
     set<T>(key: string, value: T, ttlSeconds: number = 60): void {
-        // LRU eviction - remove oldest if at capacity
-        if (this.cache.size >= this.maxSize) {
+        if (this.cache.has(key)) {
+            this.cache.delete(key);
+        } else if (this.cache.size >= this.maxSize) {
             const firstKey = this.cache.keys().next().value;
             if (firstKey !== undefined) {
                 this.cache.delete(firstKey);

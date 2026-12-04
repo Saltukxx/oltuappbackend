@@ -4,13 +4,17 @@
  */
 import { Router, Response, NextFunction } from 'express';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
-import { requireModerator } from '../middleware/admin.js';
+import { requireAdmin, requireModerator } from '../middleware/admin.js';
 import { createError } from '../middleware/errorHandler.js';
+import { validate } from '../middleware/validate.js';
+import { createPostSchema, updatePostSchema, getPaginationSchema } from '../validators/post.validator.js';
+import { parsePagination } from '../lib/pagination.js';
+import { invalidatePostCaches } from '../services/posts.service.js';
+import { sendNewPostPush } from '../services/push.service.js';
 import prisma from '../lib/prisma.js';
 
 export const adminPostsRouter = Router();
 
-// All routes require admin/moderator authentication
 adminPostsRouter.use(authenticate);
 
 /**
@@ -19,13 +23,13 @@ adminPostsRouter.use(authenticate);
  */
 adminPostsRouter.get(
     '/',
+    validate(getPaginationSchema),
     async (req: AuthRequest, res: Response, next: NextFunction) => {
         try {
-            const page = parseInt(req.query.page as string) || 1;
-            const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
+            const { page, limit } = parsePagination(req.query as Record<string, unknown>);
             const category = req.query.category as string | undefined;
 
-            const where: any = {};
+            const where: Record<string, unknown> = {};
             if (category && category !== 'all') {
                 where.category = category;
             }
@@ -53,7 +57,7 @@ adminPostsRouter.get(
             ]);
 
             res.json({
-                data: posts.map((post: any) => ({
+                data: posts.map((post) => ({
                     id: post.id,
                     title: post.title,
                     content: post.content,
@@ -124,6 +128,7 @@ adminPostsRouter.get(
 adminPostsRouter.post(
     '/',
     requireModerator,
+    validate(createPostSchema),
     async (req: AuthRequest, res: Response, next: NextFunction) => {
         try {
             const {
@@ -135,16 +140,6 @@ adminPostsRouter.post(
                 media,
             } = req.body;
 
-            if (!title || !content || !category) {
-                throw createError('Başlık, içerik ve kategori zorunludur', 400, 'MISSING_FIELDS');
-            }
-
-            // Validate category
-            const validCategories = ['duyuru', 'etkinlik', 'kesinti', 'acil', 'haber', 'proje', 'cevre'];
-            if (!validCategories.includes(category)) {
-                throw createError('Geçersiz kategori', 400, 'INVALID_CATEGORY');
-            }
-
             const post = await prisma.post.create({
                 data: {
                     title,
@@ -152,10 +147,17 @@ adminPostsRouter.post(
                     category,
                     isPinned: isPinned || false,
                     isImportant: isImportant || false,
+                    source: 'admin',
                     authorId: req.user!.id,
                     publishedAt: new Date(),
                     media: media && media.length > 0 ? {
-                        create: media.map((m: any) => ({
+                        create: media.map((m: {
+                            type?: string;
+                            url: string;
+                            thumbnailUrl?: string | null;
+                            width?: number | null;
+                            height?: number | null;
+                        }) => ({
                             type: m.type || 'image',
                             url: m.url,
                             thumbnailUrl: m.thumbnailUrl || null,
@@ -169,6 +171,13 @@ adminPostsRouter.post(
                 },
             });
 
+            invalidatePostCaches();
+            void sendNewPostPush({
+                postId: post.id,
+                title: post.title,
+                body: post.content,
+                category: post.category,
+            }).catch((err) => console.error('[Push]', err));
             res.status(201).json(post);
         } catch (error) {
             next(error);
@@ -183,6 +192,7 @@ adminPostsRouter.post(
 adminPostsRouter.patch(
     '/:id',
     requireModerator,
+    validate(updatePostSchema),
     async (req: AuthRequest, res: Response, next: NextFunction) => {
         try {
             const id = parseInt(req.params.id);
@@ -205,14 +215,11 @@ adminPostsRouter.patch(
                 category,
                 isPinned,
                 isImportant,
+                media,
             } = req.body;
 
-            // Validate category if provided
-            if (category) {
-                const validCategories = ['duyuru', 'etkinlik', 'kesinti', 'acil', 'haber', 'proje', 'cevre'];
-                if (!validCategories.includes(category)) {
-                    throw createError('Geçersiz kategori', 400, 'INVALID_CATEGORY');
-                }
+            if (media !== undefined && media !== null) {
+                await prisma.postMedia.deleteMany({ where: { postId: id } });
             }
 
             const updated = await prisma.post.update({
@@ -223,12 +230,30 @@ adminPostsRouter.patch(
                     ...(category && { category }),
                     ...(isPinned !== undefined && { isPinned }),
                     ...(isImportant !== undefined && { isImportant }),
+                    ...(media !== undefined && media !== null && {
+                        media: {
+                            create: (media as Array<{
+                                type?: string;
+                                url: string;
+                                thumbnailUrl?: string | null;
+                                width?: number | null;
+                                height?: number | null;
+                            }>).map((m) => ({
+                                type: m.type || 'image',
+                                url: m.url,
+                                thumbnailUrl: m.thumbnailUrl || null,
+                                width: m.width || null,
+                                height: m.height || null,
+                            })),
+                        },
+                    }),
                 },
                 include: {
                     media: true,
                 },
             });
 
+            invalidatePostCaches(id);
             res.json(updated);
         } catch (error) {
             next(error);
@@ -242,7 +267,7 @@ adminPostsRouter.patch(
  */
 adminPostsRouter.delete(
     '/:id',
-    requireModerator,
+    requireAdmin,
     async (req: AuthRequest, res: Response, next: NextFunction) => {
         try {
             const id = parseInt(req.params.id);
@@ -263,6 +288,7 @@ adminPostsRouter.delete(
                 where: { id },
             });
 
+            invalidatePostCaches(id);
             res.status(204).send();
         } catch (error) {
             next(error);

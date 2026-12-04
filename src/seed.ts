@@ -150,6 +150,7 @@ Parkımız her gün 07:00-22:00 saatleri arasında açık olacaktır.
 
 Çocuklarımıza güzel bir oyun alanı kazandırmaktan mutluluk duyuyoruz.`,
                 category: 'haber',
+                isPinned: true,
                 viewCount: 650,
                 media: {
                     create: [
@@ -161,6 +162,102 @@ Parkımız her gün 07:00-22:00 saatleri arasında açık olacaktır.
                         },
                     ],
                 },
+            },
+        }),
+
+        prisma.post.create({
+            data: {
+                authorId: systemAuthor.id,
+                title: 'Belediye Başkanı Adem ÇELEBİ\'nden Yeni Yıl Mesajı',
+                content: `Değerli Oltu halkı,
+
+Yeni yılı birlikte karşılamanın mutluluğunu yaşıyoruz. 2025 yılında ilçemize kazandıracağımız projelerle hizmet kalitemizi artırmaya devam edeceğiz.
+
+Önceliklerimiz:
+• Altyapı ve ulaşım yatırımları
+• Gençlerimize yönelik spor ve kültür faaliyetleri
+• Çevre ve yeşil alan çalışmaları
+• Sosyal belediyecilik uygulamaları
+
+Hep birlikte daha güçlü bir Oltu inşa edeceğiz.
+
+Saygılarımla,
+Adem ÇELEBİ
+Oltu Belediye Başkanı`,
+                category: 'haber',
+                viewCount: 920,
+                media: {
+                    create: [
+                        {
+                            type: 'image',
+                            url: 'https://picsum.photos/800/600?random=31',
+                            width: 800,
+                            height: 600,
+                        },
+                    ],
+                },
+            },
+        }),
+
+        prisma.post.create({
+            data: {
+                authorId: systemAuthor.id,
+                title: 'Oltu\'da Gençlik Merkezi İnşaatı Sürüyor',
+                content: `İlçemizin genç nüfusuna modern bir sosyal alan kazandırmak amacıyla inşa edilen Gençlik Merkezi projemiz planlanan takvimde ilerliyor.
+
+Merkezde yer alacak olanaklar:
+• Kütüphane ve çalışma salonları
+• Spor salonu ve fitness alanı
+• Atölye ve etkinlik odaları
+• Kafeterya ve dinlenme alanları
+
+Projenin 2025 yazında tamamlanması hedeflenmektedir.`,
+                category: 'haber',
+                viewCount: 540,
+            },
+        }),
+
+        prisma.post.create({
+            data: {
+                authorId: systemAuthor.id,
+                title: 'Oltu Taşı El Sanatları Atölyesi Açıldı',
+                content: `Geleneksel Oltu Taşı işçiliğini gelecek nesillere aktarmak amacıyla kurulan el sanatları atölyemiz hizmete girmiştir.
+
+Atölyemizde:
+• Usta-çırak eğitim programları
+• Oltu Taşı işleme teknikleri
+• Sergi ve satış alanı
+
+Kayıt ve bilgi: Belediye Kültür Müdürlüğü — 0442 811 20 01`,
+                category: 'haber',
+                viewCount: 380,
+                media: {
+                    create: [
+                        {
+                            type: 'image',
+                            url: 'https://picsum.photos/800/600?random=32',
+                            width: 800,
+                            height: 600,
+                        },
+                    ],
+                },
+            },
+        }),
+
+        prisma.post.create({
+            data: {
+                authorId: systemAuthor.id,
+                title: 'Kış Sezonu Karla Mücadele Ekipleri Hazır',
+                content: `Belediyemiz kış sezonu boyunca 7/24 görev yapacak karla mücadele ekiplerini ve araç filosunu hazır hale getirmiştir.
+
+Ekiplerimiz:
+• 12 kar temizleme aracı
+• 45 personel
+• 850 ton tuz stoğu
+
+Vatandaşlarımızın yoğun kar yağışı dönemlerinde anlayış göstermesini rica ederiz.`,
+                category: 'haber',
+                viewCount: 710,
             },
         }),
 

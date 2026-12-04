@@ -37,6 +37,7 @@ export const createPostSchema = z.object({
                     duration: z.number().int().positive().optional(),
                 })
             )
+            .nullish()
             .optional()
             .default([]),
     }),
@@ -62,6 +63,21 @@ export const updatePostSchema = z.object({
         category: PostCategoryEnum.optional(),
         isPinned: z.boolean().optional(),
         isImportant: z.boolean().optional(),
+        media: z
+            .array(
+                z.object({
+                    type: MediaTypeEnum.refine(val => val !== undefined, {
+                        message: 'Geçersiz medya tipi',
+                    }),
+                    url: z.string().url('Geçersiz URL formatı'),
+                    thumbnailUrl: z.string().url('Geçersiz thumbnail URL').optional(),
+                    width: z.number().int().positive().optional(),
+                    height: z.number().int().positive().optional(),
+                    duration: z.number().int().positive().optional(),
+                })
+            )
+            .nullish()
+            .optional(),
     }),
 });
 
@@ -86,6 +102,48 @@ export const getPostsSchema = z.object({
             .string()
             .max(100, 'Arama terimi en fazla 100 karakter olabilir')
             .optional(),
+    }),
+});
+
+export const getHaberlerSchema = z.object({
+    query: z.object({
+        page: z
+            .string()
+            .regex(/^\d+$/)
+            .transform(Number)
+            .refine(val => val > 0, 'Sayfa numarası 0\'dan büyük olmalıdır')
+            .optional()
+            .default('1'),
+        limit: z
+            .string()
+            .regex(/^\d+$/)
+            .transform(Number)
+            .refine(val => val > 0 && val <= 50, 'Limit 1-50 arasında olmalıdır')
+            .optional()
+            .default('20'),
+        search: z
+            .string()
+            .max(100, 'Arama terimi en fazla 100 karakter olabilir')
+            .optional(),
+    }),
+});
+
+export const getPaginationSchema = z.object({
+    query: z.object({
+        page: z
+            .string()
+            .regex(/^\d+$/)
+            .transform(Number)
+            .refine(val => val > 0, 'Sayfa numarası 0\'dan büyük olmalıdır')
+            .optional()
+            .default('1'),
+        limit: z
+            .string()
+            .regex(/^\d+$/)
+            .transform(Number)
+            .refine(val => val > 0 && val <= 50, 'Limit 1-50 arasında olmalıdır')
+            .optional()
+            .default('20'),
     }),
 });
 

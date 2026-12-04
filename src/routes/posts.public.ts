@@ -1,113 +1,44 @@
 /**
  * Public Posts Routes
- * 
- * NO AUTHENTICATION REQUIRED
- * Read-only access to municipality posts and announcements
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../lib/prisma.js';
 import { appCache, withCache } from '../lib/cache.js';
+import { validate } from '../middleware/validate.js';
+import { getPostsSchema, getPaginationSchema, postIdSchema } from '../validators/post.validator.js';
+import { parsePagination } from '../lib/pagination.js';
+import {
+    FEED_CACHE_TTL,
+    POST_CACHE_TTL,
+    fetchPostsList,
+    fetchPostById,
+    getCategoryName,
+    mapPostDetail,
+    incrementViewCount,
+} from '../services/posts.service.js';
 
 export const postsRouter = Router();
 
-// Cache TTL in seconds
-const FEED_CACHE_TTL = 60; // 1 minute
-const POST_CACHE_TTL = 300; // 5 minutes
-
-/**
- * GET /posts
- * Get list of posts with pagination and filtering
- */
-postsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
+postsRouter.get('/', validate(getPostsSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const page = parseInt(req.query.page as string) || 1;
-        const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
+        const { page, limit } = parsePagination(req.query as Record<string, unknown>);
         const category = req.query.category as string | undefined;
         const search = req.query.search as string | undefined;
 
-        // Build cache key
         const cacheKey = `posts:list:${page}:${limit}:${category || 'all'}:${search || ''}`;
-
-        // Try cache first
-        const cached = appCache.get<any>(cacheKey);
+        const cached = appCache.get<unknown>(cacheKey);
         if (cached) {
             return res.json(cached);
         }
 
-        // Build where clause
-        const where: any = {};
-        if (category && category !== 'all') {
-            where.category = category;
-        }
-        if (search) {
-            where.OR = [
-                { title: { contains: search, mode: 'insensitive' } },
-                { content: { contains: search, mode: 'insensitive' } },
-            ];
-        }
-
-        const [posts, total] = await Promise.all([
-            prisma.post.findMany({
-                where,
-                include: {
-                    media: true,
-                    author: {
-                        select: { name: true, surname: true },
-                    },
-                    _count: {
-                        select: { comments: true },
-                    },
-                },
-                orderBy: [
-                    { isPinned: 'desc' },
-                    { publishedAt: 'desc' },
-                ],
-                skip: (page - 1) * limit,
-                take: limit,
-            }),
-            prisma.post.count({ where }),
-        ]);
-
-        const response = {
-            data: posts.map((post: any) => ({
-                id: post.id,
-                title: post.title,
-                content: post.content,
-                category: post.category,
-                isPinned: post.isPinned,
-                isImportant: post.isImportant,
-                viewCount: post.viewCount,
-                commentCount: post._count.comments,
-                media: post.media.map((m: any) => ({
-                    id: m.id,
-                    type: m.type,
-                    url: m.url,
-                    thumbnailUrl: m.thumbnailUrl,
-                })),
-                author: post.author ? `${post.author.name || ''} ${post.author.surname || ''}`.trim() : 'Oltu Belediyesi',
-                publishedAt: post.publishedAt.toISOString(),
-            })),
-            pagination: {
-                page,
-                limit,
-                total,
-                totalPages: Math.ceil(total / limit),
-            },
-        };
-
-        // Cache the response
+        const response = await fetchPostsList({ page, limit, category, search });
         appCache.set(cacheKey, response, FEED_CACHE_TTL);
-
         res.json(response);
     } catch (error) {
         next(error);
     }
 });
 
-/**
- * GET /posts/categories
- * Get list of available categories
- */
 postsRouter.get('/categories', async (req: Request, res: Response, next: NextFunction) => {
     try {
         const categories = await withCache(
@@ -118,13 +49,13 @@ postsRouter.get('/categories', async (req: Request, res: Response, next: NextFun
                     _count: true,
                     orderBy: { _count: { category: 'desc' } },
                 });
-                return result.map((r: any) => ({
+                return result.map((r) => ({
                     id: r.category,
                     name: getCategoryName(r.category),
                     count: r._count,
                 }));
             },
-            300 // 5 minute cache
+            300
         );
 
         res.json(categories);
@@ -133,41 +64,19 @@ postsRouter.get('/categories', async (req: Request, res: Response, next: NextFun
     }
 });
 
-/**
- * GET /posts/:id
- * Get single post by ID
- */
-postsRouter.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+postsRouter.get('/:id', validate(postIdSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const postId = parseInt(req.params.id);
 
-        if (isNaN(postId)) {
-            return res.status(400).json({
-                error: true,
-                message: 'Geçersiz gönderi ID',
-                code: 'INVALID_POST_ID',
-            });
-        }
+        incrementViewCount(postId);
 
-        // Check cache
         const cacheKey = `posts:detail:${postId}`;
-        const cached = appCache.get<any>(cacheKey);
+        const cached = appCache.get<unknown>(cacheKey);
         if (cached) {
             return res.json(cached);
         }
 
-        const post = await prisma.post.findUnique({
-            where: { id: postId },
-            include: {
-                media: true,
-                author: {
-                    select: { name: true, surname: true },
-                },
-                _count: {
-                    select: { comments: true },
-                },
-            },
-        });
+        const post = await fetchPostById(postId);
 
         if (!post) {
             return res.status(404).json({
@@ -177,53 +86,18 @@ postsRouter.get('/:id', async (req: Request, res: Response, next: NextFunction) 
             });
         }
 
-        // Increment view count asynchronously (fire and forget)
-        prisma.post.update({
-            where: { id: postId },
-            data: { viewCount: { increment: 1 } },
-        }).catch((err) => console.warn('[Posts] View count update failed:', err.message));
-
-        const response = {
-            id: post.id,
-            title: post.title,
-            content: post.content,
-            category: post.category,
-            categoryName: getCategoryName(post.category),
-            isPinned: post.isPinned,
-            isImportant: post.isImportant,
-            viewCount: post.viewCount,
-            commentCount: post._count.comments,
-            media: post.media.map((m: any) => ({
-                id: m.id,
-                type: m.type,
-                url: m.url,
-                thumbnailUrl: m.thumbnailUrl,
-                width: m.width,
-                height: m.height,
-            })),
-            author: post.author ? `${post.author.name || ''} ${post.author.surname || ''}`.trim() : 'Oltu Belediyesi',
-            publishedAt: post.publishedAt.toISOString(),
-            createdAt: post.createdAt.toISOString(),
-        };
-
-        // Cache for 5 minutes
+        const response = mapPostDetail(post);
         appCache.set(cacheKey, response, POST_CACHE_TTL);
-
         res.json(response);
     } catch (error) {
         next(error);
     }
 });
 
-/**
- * GET /posts/:id/comments
- * Get comments for a post (read-only)
- */
-postsRouter.get('/:id/comments', async (req: Request, res: Response, next: NextFunction) => {
+postsRouter.get('/:id/comments', validate(getPaginationSchema), async (req: Request, res: Response, next: NextFunction) => {
     try {
         const postId = parseInt(req.params.id);
-        const page = parseInt(req.query.page as string) || 1;
-        const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
+        const { page, limit } = parsePagination(req.query as Record<string, unknown>);
 
         if (isNaN(postId)) {
             return res.status(400).json({
@@ -249,7 +123,7 @@ postsRouter.get('/:id/comments', async (req: Request, res: Response, next: NextF
         ]);
 
         res.json({
-            data: comments.map((c: any) => ({
+            data: comments.map((c) => ({
                 id: c.id,
                 content: c.content,
                 userName: c.user ? `${c.user.name || ''} ${c.user.surname || ''}`.trim() : 'Anonim',
@@ -266,19 +140,3 @@ postsRouter.get('/:id/comments', async (req: Request, res: Response, next: NextF
         next(error);
     }
 });
-
-/**
- * Helper function to get category display name
- */
-function getCategoryName(category: string): string {
-    const names: Record<string, string> = {
-        duyuru: 'Duyuru',
-        etkinlik: 'Etkinlik',
-        kesinti: 'Kesinti',
-        acil: 'Acil',
-        haber: 'Haber',
-        proje: 'Proje',
-        cevre: 'Çevre',
-    };
-    return names[category] || category;
-}
